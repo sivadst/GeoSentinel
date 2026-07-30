@@ -1,0 +1,55 @@
+# Data
+data/raw/*
+!data/raw/.gitkeep
+data/interim/*
+!data/interim/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/samples/*
+!data/samples/.gitkeep
+*.parquet
+*.duckdb
+*.db
+
+# Models
+models/*
+!models/.gitkeep
+*.pkl
+*.joblib
+*.lgb
+*.cbm
+
+# MLflow
+mlruns/
+mlartifacts/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+*.whl
+venv/
+.venv/
+.env
+
+# Testing & Quality Caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE & System
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Reports Generated Figures
+reports/figures/*
+!reports/figures/.gitkeep
