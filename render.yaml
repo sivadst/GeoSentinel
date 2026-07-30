@@ -2,8 +2,19 @@ services:
   - type: web
     name: geosentinel-api
     env: python
-    buildCommand: "pip install -r requirements.txt"
-    startCommand: "uvicorn api.main:app --host 0.0.0.0 --port $PORT"
+    buildCommand: "pip install -r requirements.txt && pip install -e ."
+    startCommand: "python scripts/generate_demo_data.py && python src/features/build_features.py && python src/models/train_risk_model.py && uvicorn api.main:app --host 0.0.0.0 --port $PORT"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.0
+      - key: DEMO_MODE
+        value: "true"
+
+  - type: web
+    name: geosentinel-dashboard
+    env: python
+    buildCommand: "pip install -r requirements.txt && pip install -e ."
+    startCommand: "python scripts/generate_demo_data.py && streamlit run app/Home.py --server.port $PORT --server.address 0.0.0.0"
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
