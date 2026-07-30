@@ -1,3 +1,10 @@
+import sys
+from pathlib import Path
+
+# Add project root to sys.path
+project_root = Path(__file__).resolve().parents[1]
+sys.path.append(str(project_root))
+
 from src.data.duckdb_manager import DuckDBManager
 from src.models.predict import RiskPredictor
 from src.utils.logger import get_logger
@@ -12,11 +19,9 @@ def run():
         logger.warning("No features to predict.")
         return
         
-    # We only care about predicting next month risk based on current month.
     predictor = RiskPredictor()
     preds = predictor.predict_risk(df)
     
-    # Model version
     meta = db.execute_query("SELECT * FROM model_metadata ORDER BY train_date DESC LIMIT 1")
     mv = meta['model_version'].iloc[0] if not meta.empty else "unknown"
     
