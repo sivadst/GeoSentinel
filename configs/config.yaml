@@ -1,0 +1,33 @@
+project_name: "GeoSentinel"
+version: "1.0.0"
+
+data:
+  gdelt_base_url: "http://data.gdeltproject.org/events/"
+  ucdp_url: "https://ucdp.uu.se/downloads/ged/ged261-csv.zip"
+  worldbank_api: "https://api.worldbank.org/v2"
+  acled_api: "https://api.acleddata.com/acled/read"
+  db_path: "data/processed/geosentinel.duckdb"
+  sample_data_path: "data/samples"
+  lookback_days: 30
+
+model:
+  target: "next_month_risk_index"
+  train_year_end: 2022
+  val_year: 2023
+  test_year_start: 2024
+  random_seed: 42
+  model_path: "models/risk_model.lgb"
+  shap_sample_size: 1000
+
+features:
+  aggregation: "country_month"
+  lookback_months: [1, 3, 6, 12]
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+  rate_limit: "100/minute"
+
+app:
+  title: "GeoSentinel"
+  demo_mode: false
