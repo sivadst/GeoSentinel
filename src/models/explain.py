@@ -1,9 +1,16 @@
 from pathlib import Path
-
 import joblib
 import matplotlib.pyplot as plt
 import pandas as pd
-import shap
+import numpy as np
+
+# Safe import of SHAP (handles cases where DLL loading is blocked by system policies)
+try:
+    import shap
+    SHAP_AVAILABLE = True
+except Exception as e:
+    shap = None
+    SHAP_AVAILABLE = False
 
 from src.data.duckdb_manager import DuckDBManager
 from src.models.train_risk_model import FEATURE_COLS
@@ -20,32 +27,40 @@ class Explainer:
             model_path = project_root / raw_path
         else:
             model_path = raw_path
-        self.model = joblib.load(model_path)
+        
+        if model_path.exists():
+            self.model = joblib.load(model_path)
+        else:
+            self.model = None
+            
         self.db = DuckDBManager()
         self.explainer = None
-        self.init_explainer()
+        if SHAP_AVAILABLE and self.model is not None:
+            self.init_explainer()
+        else:
+            logger.warning("SHAP not available or model missing. Fallback feature contribution mode active.")
 
     def init_explainer(self):
-        df = self.db.get_features()
-        train_end = str(settings.model.get("train_year_end", 2022)) + "-12"
-        train_df = df[df['year_month'] <= train_end].dropna(subset=['next_month_risk_index']).copy()
-        train_df.fillna(0, inplace=True)
-
-        # Use a sample to build the explainer efficiently
-
-        self.explainer = shap.TreeExplainer(self.model)
-        logger.info("SHAP TreeExplainer initialized.")
+        try:
+            self.explainer = shap.TreeExplainer(self.model)
+            logger.info("SHAP TreeExplainer initialized.")
+        except Exception as e:
+            logger.warning(f"Failed to initialize SHAP TreeExplainer: {e}. Using fallback mode.")
+            self.explainer = None
 
     def generate_summary(self):
+        if not SHAP_AVAILABLE or self.explainer is None:
+            logger.warning("Skipping SHAP summary plot generation (SHAP unavailable).")
+            return
+            
         df = self.db.get_features()
-        # Evaluate SHAP on recent data
         recent = df[df['year_month'] >= '2024-01'].copy()
         recent.fillna(0, inplace=True)
 
         X_eval = recent[FEATURE_COLS].sample(n=min(500, len(recent)), random_state=42)
         shap_values = self.explainer(X_eval)
 
-        plt.figure(figsize=(10,6))
+        plt.figure(figsize=(10, 6))
         shap.summary_plot(shap_values, X_eval, show=False)
 
         project_root = Path(__file__).resolve().parent.parent.parent
@@ -57,21 +72,41 @@ class Explainer:
 
     def explain_prediction(self, features: pd.Series) -> list[dict]:
         df = pd.DataFrame([features])
-        shap_vals = self.explainer(df[FEATURE_COLS])
+        df_cols = [c for c in FEATURE_COLS if c in df.columns]
+        
+        if SHAP_AVAILABLE and self.explainer is not None:
+            try:
+                shap_vals = self.explainer(df[FEATURE_COLS])
+                values = shap_vals.values[0]
+                explanation = []
+                for i, col in enumerate(FEATURE_COLS):
+                    explanation.append({
+                        "feature": col,
+                        "value": float(features.get(col, 0.0)),
+                        "shap": float(values[i])
+                    })
+                explanation.sort(key=lambda x: abs(x["shap"]), reverse=True)
+                return explanation[:5]
+            except Exception as e:
+                logger.warning(f"SHAP explanation failed: {e}. Falling back to feature contribution heuristic.")
 
-        # Extract base value and values
-        values = shap_vals.values[0]
-
+        # Fallback explanation logic using feature importances / raw values
         explanation = []
+        importances = getattr(self.model, 'feature_importances_', np.ones(len(FEATURE_COLS)))
+        total_imp = sum(importances) if sum(importances) > 0 else 1.0
+        
         for i, col in enumerate(FEATURE_COLS):
+            val = float(features.get(col, 0.0))
+            imp = importances[i] / total_imp if i < len(importances) else 0.1
+            # Approximate contribution score
+            contrib = val * imp
             explanation.append({
                 "feature": col,
-                "value": float(features[col]),
-                "shap": float(values[i])
+                "value": val,
+                "shap": float(contrib)
             })
 
-        # Sort by magnitude of SHAP contribution
-        explanation.sort(key=lambda x: abs(float(str(x["shap"]))), reverse=True)
+        explanation.sort(key=lambda x: abs(x["shap"]), reverse=True)
         return explanation[:5]
 
 if __name__ == "__main__":

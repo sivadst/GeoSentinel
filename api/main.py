@@ -29,13 +29,14 @@ async def lifespan(app: FastAPI):
         app_state["explainer"] = None
     yield
     # Clean up
-    app_state["db"].close()
+    if "db" in app_state and app_state["db"] is not None:
+        app_state["db"].close()
 
 app = FastAPI(title="GeoSentinel API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8501", "https://*.streamlit.app", "*"], # * for local dev convenience
+    allow_origins=["http://localhost:8501", "https://*.streamlit.app", "*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -57,22 +58,20 @@ def ready():
 def get_countries():
     db = app_state["db"]
     df = db.get_risk_scores()
-    if df.empty:
-        # Fallback to feature georisk_index if predictions missing
+    if df.empty or 'country_iso3' not in df.columns:
         df = db.get_features()
-        if df.empty:
+        if df.empty or 'country_iso3' not in df.columns:
             return []
 
-        # Approximate score
         df = df.sort_values('year_month').groupby('country_iso3').tail(1)
         res = []
         for _, row in df.iterrows():
             res.append(CountryRiskSummary(
                 country_iso3=row['country_iso3'],
                 country_name=ISO3_TO_NAME.get(row['country_iso3'], "Unknown"),
-                latest_risk_score=row['georisk_index'],
+                latest_risk_score=row.get('georisk_index', 0.0),
                 risk_level="Unknown",
-                last_updated=row['year_month']
+                last_updated=row.get('year_month', '')
             ))
         return res
 
@@ -96,15 +95,16 @@ def get_country_risk(country_iso3: str):
     db = app_state["db"]
     df = db.get_risk_scores()
 
-    # Check if we have predictions
-    if df.empty:
-         fdf = db.get_features()
-         cdf = fdf[fdf['country_iso3'] == country_iso3].tail(24)
-         timeline = [
-            RiskTimelineItem(year_month=r['year_month'], risk_score=r['georisk_index'], risk_level="Unknown", confidence=0.0)
+    if df.empty or 'country_iso3' not in df.columns:
+        fdf = db.get_features()
+        if fdf.empty or 'country_iso3' not in fdf.columns:
+            return CountryRiskTimeline(country_iso3=country_iso3, country_name=ISO3_TO_NAME[country_iso3], timeline=[])
+        cdf = fdf[fdf['country_iso3'] == country_iso3].tail(24)
+        timeline = [
+            RiskTimelineItem(year_month=r['year_month'], risk_score=r.get('georisk_index', 0.0), risk_level="Unknown", confidence=0.0)
             for _, r in cdf.iterrows()
-         ]
-         return CountryRiskTimeline(country_iso3=country_iso3, country_name=ISO3_TO_NAME[country_iso3], timeline=timeline)
+        ]
+        return CountryRiskTimeline(country_iso3=country_iso3, country_name=ISO3_TO_NAME[country_iso3], timeline=timeline)
 
     cdf = df[df['country_iso3'] == country_iso3].tail(24)
     timeline = [
@@ -125,10 +125,13 @@ def explain_risk(country_iso3: str):
 
     explainer = app_state.get("explainer")
     if not explainer:
-        raise HTTPException(status_code=503, detail="Explainer not initialized")
+        explainer = Explainer()
 
     db = app_state["db"]
     df = db.get_features()
+    if df.empty or 'country_iso3' not in df.columns:
+        raise HTTPException(status_code=404, detail="No data for country")
+
     cdf = df[df['country_iso3'] == country_iso3]
     if cdf.empty:
         raise HTTPException(status_code=404, detail="No data for country")
@@ -147,21 +150,19 @@ class FeatureInput(BaseModel):
 
 @app.post("/v1/predict")
 def predict(input_data: FeatureInput):
-    # Demo endpoint for single prediction
     import pandas as pd
-
     from src.models.predict import RiskPredictor
 
     predictor = RiskPredictor()
     df = pd.DataFrame([input_data.features])
     res = predictor.predict_risk(df)
-    return {"risk_score": float(res['risk_score'][0]), "risk_level": str(res['risk_level'][0])}
+    return {"risk_score": float(res['risk_score'].iloc[0]), "risk_level": str(res['risk_level'].iloc[0])}
 
 @app.get("/v1/sources/status")
 def get_sources_status():
     db = app_state["db"]
     events = db.get_events()
-    if events.empty:
+    if events.empty or 'source' not in events.columns:
         return {"status": "No data"}
     summary = events.groupby("source").size().to_dict()
     return {"status": "LIVE", "records_by_source": summary}
@@ -170,11 +171,13 @@ def get_sources_status():
 def get_global_movers():
     db = app_state["db"]
     df = db.get_features()
-    if df.empty:
+    if df.empty or 'country_iso3' not in df.columns:
         return []
-    # Just get top positive changes in georisk index MoM
     latest = df.sort_values('year_month').groupby('country_iso3').tail(1).copy()
-    latest['mom_change'] = latest['georisk_index'] - latest['risk_index_lag_1']
+    if 'risk_index_lag_1' in latest.columns and 'georisk_index' in latest.columns:
+        latest['mom_change'] = latest['georisk_index'] - latest['risk_index_lag_1']
+    else:
+        latest['mom_change'] = 0.0
     movers = latest.sort_values('mom_change', ascending=False).head(5)
     res = []
     for _, row in movers.iterrows():
